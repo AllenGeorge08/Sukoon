@@ -1,0 +1,11 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+gradio>=4.40.0
+langchain-openai>=0.2.0
+python-dotenv>=1.0.0
+transformers>=4.45.0
+llama-cpp-python>=0.2.0
+huggingface-hub>=0.24.0
+torch>=2.0.0
+accelerate>=1.0.0
+langchain-openrouter>=0.3.0

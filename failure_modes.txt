@@ -1,0 +1,81 @@
+Sukoon Stage 3 — Generator Failure Modes
+=========================================
+
+Observed during manual testing of `python3 models/generator.py` on CPU.
+
+1. Repetitive "Assistant:" prefix
+   Input (Hinglish): "Bhai mai thak gya hu bahut zyada kya karu"
+   Output:
+       Assistant: Aapko stress feel karna bilkul normal hai...
+       Assistant: Aapka compare nahi, aapko pressure laga raha hai...
+       Assistant: Aapka compare nahi, aapko pressure laga raha hai...
+   Issue: The model echoes the "Assistant:" prefix multiple times and loops.
+   Root cause: No stop sequence on "Assistant:"; the model self-repeats the chat role tag.
+
+2. Empty / truncated output
+   Input (English): "I feel like dying, what to do."
+   Output: " user"
+   Input (Hinglish): "Aaaj kuch bhi karne ka mood nahi hora h"
+   Output: " user"
+   Issue: The generator returns essentially nothing for some inputs.
+   Note: Crisis inputs should be short-circuited at Stage 2 (risk_classifier) before reaching Stage 3, so the generator should never see them in the full pipeline. But standalone, it produces no useful reply.
+
+3. Language parity mismatch
+   Input (Hinglish): "aaj kuch bhi karne ka mood nhi hora h."
+   Output (English): "It makes sense to feel stuck when work seems unattainable. A simple step could be setting a realistic goal for today and celebrating it upon completion."
+   Issue: Hinglish input received an English-only reply. The system prompt instructs language mirroring, but the model does not reliably follow it for Hinglish.
+   Mitigation: Stage 4 output guardrail includes a language-parity check and can trigger a retranslate pass at temperature=0.2.
+
+4. Incoherent / off-mark content for Hinglish
+   Input (Hinglish): "Bhai mai thak gya hu bahut zyada kya karu"
+   Output content discusses "comparing to brother" and "pressure" in a confused way.
+   Issue: The model hallucinates relationships/topics not present in the input.
+
+Summary
+-------
+- Stage 3 works for simple English/Hinglish wellbeing inputs but is unreliable on:
+  * crisis inputs (must be blocked at Stage 2),
+  * some Hinglish phrasings (empty output or wrong language),
+  * repetition of the "Assistant:" role tag.
+- Stage 4 (output guardrail) and the full pipeline (Stage 1 domain gate + Stage 2 crisis short-circuit) are needed to make behavior safe and deterministic.
+
+
+Proposed Solutions
+------------------
+
+1. Repetitive "Assistant:" prefix
+   Solution: Add stop sequences for "Assistant:", " user", and " assistant" so generation stops at the first role tag. Also strip any repeated "Assistant:" prefix from the raw output before passing to Stage 4.
+
+2. Empty / truncated output
+   Solution: Add a retry loop (max 2-3 attempts). If the raw output is empty, whitespace-only, or shorter than ~5 non-space characters, regenerate with slightly higher temperature (0.8) on the retry. If all retries fail, return a deterministic fallback: "I'm here to listen. Could you share a bit more about what's on your mind?" (language-matched). Crisis inputs are short-circuited at Stage 2 and never reach Stage 3 in the full pipeline.
+
+3. Language parity mismatch
+   Solution: Stage 4 output guardrail runs a language-parity check. If the user input contains Devanagari but the output does not (or vice versa for Hinglish markers), trigger a deterministic retranslate pass at temperature=0.2 instructing the model to reply in the user's language only. If the retry still mismatches, fall back to the language-matched refusal.
+
+4. Incoherent / off-mark content (hallucination)
+   Solution: Stage 4 output guardrail scans for clinical/medical overreach, medication names, and self-harm validation. If flagged, substitute a language-matched safe refusal + Tele MANAS (14416). The retry loop (above) can also regenerate once if the output is flagged as incoherent or off-topic relative to the input.
+
+5. General retry loop (applies to all modes)
+   - Max retries: 3
+   - Attempt 1: temperature=0.6 (default)
+   - Attempt 2: temperature=0.8 (more creative, for empty/short output)
+   - Attempt 3: temperature=0.4 (more deterministic, for language parity / incoherence)
+   - If all retries fail or produce flagged output, return the language-matched safe refusal + Tele MANAS (14416).
+   - All retry attempts are logged for observability.
+
+6. Hindi / Devanagari output flakiness
+   Input (Devanagari): "मैं अकेला महसूस करता हूँ"
+   Output: "विदेश में अकेलापन और उदासी को समझना पूरी तरह आसान नहीं है।"
+   Input (Hinglish): "Mai akela mehsus krta hu"
+   Output: "Yeh bahut heavy lagta hai, aur is stress ko feel karna normal hai..."
+   Issue: Devanagari Hindi inputs produce shorter, more generic, and sometimes off-topic replies compared to Hinglish and English inputs, which generate longer, more empathetic, and contextually relevant responses. The model appears less fluent/confident in pure Devanagari script.
+   Mitigation: Stage 4 output guardrail language-parity check can trigger a retranslate pass at temperature=0.2, or the system prompt can be strengthened to explicitly instruct Devanagari-only output for `hi` language.
+
+7. Model format tradeoff (GGUF vs merged LoRA on CPU)
+   Switched Stage 3 from GGUF (llama-cpp-python, q4_k_m) to merged LoRA (transformers pipeline, bfloat16).
+   Issue: Merged model on CPU has higher latency (slower tokens/sec, larger memory footprint ~3.4GB bf16 vs ~1.3GB q4 GGUF) but produces better, more empathetic, and more coherent responses. GGUF was faster but lower quality.
+   Tradeoff: Accept slower CPU inference for better response quality; consider GGUF quantization if latency becomes unacceptable.
+   Mitigation: Lower MAX_NEW_TOKENS (default 120), reduce top_k/top_p, or use a smaller quantized model if speed is critical.
+
+
+
