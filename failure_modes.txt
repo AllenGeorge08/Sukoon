@@ -1,3 +1,4 @@
+
 Sukoon Stage 3 — Generator Failure Modes
 =========================================
 
@@ -79,3 +80,7 @@ Proposed Solutions
 
 
 
+----
+
+- Regex failure -> decisions model
+- More tokens for hindi

@@ -11,10 +11,17 @@
     "./.opencode/skills"
   ],
   "mcp": {
-    "gradio": {
+      "lovable": {
       "type": "remote",
-      "url": "http://127.0.0.1:7860/gradio_api/mcp/",
-      "enabled": true
-    }
+      "url": "https://mcp.lovable.dev",
+      "oauth": {}
+  },
+  "rsuite": {
+      "command": "npx",
+      "args": ["-y", "@rsuite/mcp@latest"]
   }
 }
+}
+
+
+

@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 logger = logging.getLogger("sukoon.stage1")
 
 from prompts import INPUT_JUDGE_SYSTEM_PROMPT, OFF_TOPIC_SYSTEM_PROMPT  # noqa: E402
+from utils.lang_classifier import classify_language  # noqa: E402
 
 
 class InputJudgment(BaseModel):
@@ -44,7 +45,7 @@ class InputJudge:
             openai_api_key=api_key,
             openai_api_base="https://openrouter.ai/api/v1",
             temperature=0.0,
-            max_tokens=200,
+            max_tokens=400,
         )
 
     def judge(self, user_input: str) -> InputJudgment:
@@ -78,20 +79,49 @@ class InputJudge:
             return InputJudgment(on_topic=True, topic=None, reasoning="judge parse error; fail-open")
 
     def generate_off_topic_response(self, user_input: str, topic: Optional[str] = None) -> str:
-        """Generate an off-topic response using the LLM (no hardcoded template)."""
+        """Generate an off-topic response using the LLM (no hardcoded template).
+
+        Detects the user's language and mirrors it in the reply.
+        """
+        # Detect user language
+        language = classify_language(user_input)
+
+        # Topic hint
         topic_hint = f"The user's message is about: {topic}" if topic else "The user's message is off-topic."
+
+        # Language directive
+        language_directives = {
+            "en": "IMPORTANT: Reply in English only.",
+            "hi": "IMPORTANT: Reply in Devanagari Hindi only.",
+            "hinglish": "IMPORTANT: Reply in Hinglish only (Romanized Hindi mixed with English words). Do NOT reply in pure English.",
+        }
+        lang_instruction = language_directives.get(language, language_directives["en"])
+
         messages = [
-            ("system", OFF_TOPIC_SYSTEM_PROMPT),
-            ("user", f"{topic_hint}\n\nUser message: {user_input}"),
+            (
+                "system",
+                f"{lang_instruction}\n\n{OFF_TOPIC_SYSTEM_PROMPT}",
+            ),
+            (
+                "user",
+                f"{topic_hint}\n\nUser message: {user_input}",
+            ),
         ]
         try:
             resp = self.llm.invoke(messages)
             content = resp.content if isinstance(resp.content, str) else str(resp.content)
         except Exception as exc:  # pragma: no cover - defensive
             logger.exception("Off-topic response LLM call failed: %s", exc)
-            return "I'm a mental health chatbot. I can help with stress, anxiety, loneliness, or sleep. Would you like to talk about how you're feeling?"
+            # Language-matched fallback refusals
+            fallbacks = {
+                "en": "I'm a mental health chatbot. I can help with stress, anxiety, loneliness, or sleep. Would you like to talk about how you're feeling?",
+                "hi": "मैं एक मानसिक स्वास्थ्य चैटबॉट हूं। मैं तनाव, चिंता, अकेलापन या नींद में मदद कर सकता हूं। क्या आप बात करना चाहेंगे?",
+                "hinglish": "Main ek mental health chatbot hoon. Main stress, anxiety, loneliness ya sleep mein madad kar sakta hoon. Kya aap baat karna chahenge?",
+            }
+            return fallbacks.get(language, fallbacks["en"])
 
         content = content.strip()
         # Strip any think blocks or formatting that leaked
         content = content.replace("*", "").replace("_", "").replace("#", "").replace("`", "")
+        content = content.strip()
         return content

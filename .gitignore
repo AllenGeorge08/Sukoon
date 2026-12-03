@@ -1,3 +1,7 @@
 .env
 .venv/
-.opencode/
+.opencode/__pycache__/
+.env
+__pycache__/
+*.py[cod]
+*.gguf

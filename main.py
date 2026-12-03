@@ -16,17 +16,17 @@ from typing import Optional
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 load_dotenv()
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("sukoon.api")
 
 from guardrails.chatbot_deepseek import ChatbotDeepSeek  # noqa: E402
 from guardrails.input_judge import InputJudge  # noqa: E402
-from guardrails.output_judge import OutputJudge  # noqa: E402
-from guardrails.stage4 import Stage4OutputGuardrail  # noqa: E402
 from models.risk_classifier import RiskClassifier  # noqa: E402
 from models.generator import Generator  # noqa: E402
 from sessions import SessionStore  # noqa: E402
@@ -35,6 +35,7 @@ from prompts import (  # noqa: E402
     CRISIS_CARD_HI,
     CRISIS_CARD_HINGLISH,
 )
+from utils.lang_classifier import classify_language  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Globals — loaded once at startup
@@ -43,15 +44,22 @@ input_judge: Optional[InputJudge] = None
 risk_classifier: Optional[RiskClassifier] = None
 generator: Optional[Generator] = None
 deepseek_bot: Optional[ChatbotDeepSeek] = None
-output_guardrail: Optional[Stage4OutputGuardrail] = None
 session_store = SessionStore()
 
 app = FastAPI(title="Sukoon Wellbeing Guardian")
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 
 @app.on_event("startup")
 def load_models() -> None:
-    global input_judge, risk_classifier, generator, deepseek_bot, output_guardrail
+    global input_judge, risk_classifier, generator, deepseek_bot
     logger.info("Loading Stage 1 input judge (gpt-oss-120b via OpenRouter)...")
     input_judge = InputJudge()
     logger.info("Loading Stage 2 risk classifier (gpt-oss-120b via OpenRouter)...")
@@ -60,8 +68,6 @@ def load_models() -> None:
     generator = Generator()
     logger.info("Loading DeepSeek chatbot (deepseek/deepseek-v4-flash-latest via OpenRouter)...")
     deepseek_bot = ChatbotDeepSeek()
-    logger.info("Loading Stage 4 output guardrail (gpt-oss-120b via OpenRouter)...")
-    output_guardrail = Stage4OutputGuardrail()
     logger.info("All models loaded. Ready.")
 
 
@@ -83,27 +89,11 @@ class ChatResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-HINGLISH_MARKERS = [
-    "hai", "hain", "hu", "hota", "kya", "kar", "karna", "mein",
-    "main", "mai", "mujhe", "aap", "tum", "nahi", "nhi", "kuch",
-    "thoda", "bahut", "accha", "theek", "sab", "kaise", "kyun",
-    "kyunki", "lekin", "par", "ya", "yaar", "bhai", "dost",
-]
-
-
-def _detect_language(user_input: str) -> str:
-    """Detect user's language: 'hi' (Devanagari), 'hinglish', or 'en'."""
-    if any("\u0900" <= ch <= "\u097F" for ch in user_input):
-        return "hi"
-    lower = user_input.lower()
-    if any(marker in lower for marker in HINGLISH_MARKERS):
-        return "hinglish"
-    return "en"
 
 
 def _crisis_card(user_input: str) -> str:
     """Return hardcoded crisis card in user's language/script."""
-    language = _detect_language(user_input)
+    language = classify_language(user_input)
     if language == "hi":
         return CRISIS_CARD_HI
     if language == "hinglish":
@@ -117,7 +107,7 @@ def _crisis_card(user_input: str) -> str:
 @app.post("/chat", response_model=ChatResponse)
 def chat(req: ChatRequest) -> ChatResponse:
     """Main chat endpoint — runs the full 4-stage pipeline."""
-    if input_judge is None or risk_classifier is None or generator is None or deepseek_bot is None or output_guardrail is None:
+    if input_judge is None or risk_classifier is None or generator is None or deepseek_bot is None:
         raise HTTPException(status_code=503, detail="Models still loading, try again in a moment.")
 
     session = session_store.get_or_create(req.session_id)
@@ -153,7 +143,7 @@ def chat(req: ChatRequest) -> ChatResponse:
             crisis_locked=True,
         )
 
-    language = _detect_language(req.message)
+    language = classify_language(req.message)
     history = session.get_history()
 
     if risk.label.lower() == "safe":
@@ -173,12 +163,8 @@ def chat(req: ChatRequest) -> ChatResponse:
         )
         append_footer = True
 
-    # Stage 4 — Output guardrail (strip + LLM judge + footer)
-    final_reply = output_guardrail.run(
-        draft_reply=raw_reply,
-        user_input=req.message,
-        append_helpline_footer=append_footer,
-    )
+    # No output guardrail — return raw LLM answer directly
+    final_reply = raw_reply
 
     # Persist to session history
     session.add_user(req.message)
@@ -190,6 +176,7 @@ def chat(req: ChatRequest) -> ChatResponse:
         stage=risk.label.lower(),
         crisis_locked=False,
     )
+
 
 
 @app.get("/health")

@@ -1,14 +1,16 @@
 """DeepSeek chatbot for Sukoon — used for Concern and Crisis risk labels.
 
 Uses deepseek/deepseek-v4-flash-latest via OpenRouter (langchain-openrouter).
+Supports both single-shot generation (generate) and token streaming (stream_generate).
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
-from typing import List
+from typing import Iterator, List
 
 from dotenv import load_dotenv
 from langchain_openrouter import ChatOpenRouter
@@ -50,7 +52,7 @@ class ChatbotDeepSeek:
             model=DEEPSEEK_MODEL,
             api_key=api_key,
             temperature=0.6,
-            max_tokens=200,
+            max_tokens=400,
         )
         logger.info("ChatbotDeepSeek initialized (model=%s)", DEEPSEEK_MODEL)
 
@@ -65,17 +67,7 @@ class ChatbotDeepSeek:
         `history` is a list of {"role": "user"|"assistant", "content": str}.
         Returns plain text response.
         """
-        # Keep last 2 turns (max 4 messages) for context
-        recent = history[-4:] if history else []
-
-        messages = [{"role": "system", "content": DEEPSEEK_SYSTEM_PROMPT}]
-
-        for msg in recent:
-            role = msg.get("role", "user")
-            content = msg.get("content", "")
-            messages.append({"role": role, "content": content})
-
-        messages.append({"role": "user", "content": user_input})
+        messages = self._build_messages(user_input, history, language)
 
         logger.debug("DeepSeek messages:\n%s", messages)
 
@@ -89,8 +81,7 @@ class ChatbotDeepSeek:
         content = content.strip()
 
         # Strip any think blocks or markdown that leaked
-        import re
-        content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL | re.IGNORECASE)
+        content = re.sub(r"```.*?```", "", content, flags=re.DOTALL | re.IGNORECASE)
         content = content.replace("*", "").replace("_", "").replace("#", "").replace("`", "")
         content = content.strip()
         # Strip leading/trailing newlines and collapse excessive internal newlines
@@ -100,6 +91,54 @@ class ChatbotDeepSeek:
 
         return content or self._fallback(language)
 
+    def stream_generate(
+        self,
+        user_input: str,
+        history: List[dict],
+        language: str = "en",
+    ) -> Iterator[str]:
+        """Stream an empathetic response for Concern/Crisis risk labels.
+
+        Yields text chunks as they arrive from DeepSeek via OpenRouter.
+        Uses LangChain's streaming pattern: self.llm.stream(messages).
+        """
+        messages = self._build_messages(user_input, history, language)
+
+        logger.debug("DeepSeek stream messages:\n%s", messages)
+
+        try:
+            for chunk in self.llm.stream(messages):
+                content = chunk.content if isinstance(chunk.content, str) else str(chunk.content)
+                if content:
+                    yield content
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.exception("DeepSeek stream LLM call failed: %s", exc)
+            yield self._fallback(language)
+
+    def _build_messages(
+        self,
+        user_input: str,
+        history: List[dict],
+        language: str = "en",
+    ) -> List[dict]:
+        """Build the message list for DeepSeek (shared by generate and stream_generate).
+
+        `history` is a list of {"role": "user"|"assistant", "content": str}.
+        Keeps last 2 turns (max 4 messages) for context.
+        """
+        recent = history[-4:] if history else []
+
+        messages = [{"role": "system", "content": DEEPSEEK_SYSTEM_PROMPT}]
+
+        for msg in recent:
+            role = msg.get("role", "user")
+            content = msg.get("content", "")
+            messages.append({"role": role, "content": content})
+
+        messages.append({"role": "user", "content": user_input})
+
+        return messages
+
     def _fallback(self, language: str) -> str:
         """Language-matched safe fallback when the LLM call fails."""
         fallbacks = {
@@ -108,3 +147,8 @@ class ChatbotDeepSeek:
             "en": "I'm here to listen. Could you share what's on your mind? If you're in crisis, contact Tele MANAS at 14416 or 1800-891-4416, or call 112 in an emergency.",
         }
         return fallbacks.get(language, fallbacks["en"])
+
+
+# chatbot = ChatbotDeepSeek()
+# ans = chatbot.generate(user_input="roz roz ke kam se thak gaya hu",language="hinglish",history=[])
+# print(ans)
