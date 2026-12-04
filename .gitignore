@@ -5,3 +5,6 @@
 __pycache__/
 *.py[cod]
 *.gguf
+
+smoketest.py
+failure_modes.txt

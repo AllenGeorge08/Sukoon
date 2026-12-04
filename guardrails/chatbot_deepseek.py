@@ -37,6 +37,7 @@ HARD CONSTRAINTS:
 - NEVER act as a replacement for a doctor or therapist.
 - If the user is in crisis, provide Tele MANAS (14416 / 1800-891-4416) and National Emergency (112).
 
+
 Keep replies warm, short, and supportive (max 3-4 sentences). Output plain text only — no markdown, no thinking tags, no special tokens."""
 
 

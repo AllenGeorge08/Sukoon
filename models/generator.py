@@ -24,7 +24,6 @@ from utils.lang_classifier import classify_language
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 
-
 logger = logging.getLogger("sukoon.stage3")
 
 GGUF_PATH = "models/Qwen3-1.7B.Q8_0.gguf"
@@ -35,8 +34,8 @@ N_THREADS = int(os.environ.get("GGUF_N_THREADS", "4"))
 N_BATCH = int(os.environ.get("GGUF_N_BATCH", "8"))
 
 # Language-aware token caps
-MAX_TOKENS_HINDI = 500
-MAX_TOKENS_OTHER = 300
+MAX_TOKENS_HINDI = 800
+MAX_TOKENS_OTHER = 500
 
 # Generation settings per training spec
 TEMPERATURE = float(os.environ.get("GGUF_TEMPERATURE", "0.7"))

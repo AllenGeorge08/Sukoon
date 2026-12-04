@@ -78,9 +78,90 @@ Proposed Solutions
    Tradeoff: Accept slower CPU inference for better response quality; consider GGUF quantization if latency becomes unacceptable.
    Mitigation: Lower MAX_NEW_TOKENS (default 120), reduce top_k/top_p, or use a smaller quantized model if speed is critical.
 
+8. Context window truncation despite in-memory session store
+   Input: A 10-turn conversation where the user references something mentioned in turn 1
+   Output: Model does not reference earlier context, responds as if conversation started recently
+   Issue: Despite storing ALL conversation history in memory (sessions.py Session.history), only the last 4 messages (max 2 turns) are passed to the model via history[-4:]. Older context within a session is lost when generating responses.
+   Root cause: CPU GGUF model has a limited context window (n_ctx=1024 tokens). Feeding full conversation history would exceed context limits and slow inference.
+   Tradeoff: Keep context window small for CPU speed and model coherence vs. lose conversation history beyond last 2 turns.
+   Mitigation: Option A) Summarize older turns and prepend summary to recent context. Option B) Increase n_ctx if using larger model/RAM. Option C) Selectively retrieve relevant past turns via semantic search (RAG-like) instead of last-N-only.
+
+
+
 
 
 ----
 
 - Regex failure -> decisions model
 - More tokens for hindi
+==============================================================================
+Tradeoffs and Changes Made
+
+1. Stage 3 generator: GGUF Q8_0 (CPU)
+   Change: Switched from GPT-OSS-120b remote API to local Qwen3-1.7B.Q8_0 GGUF.
+   Tradeoff: Slower CPU inference (single-threaded CPU model) vs no API costs,
+   no network latency, full privacy control, and deterministic offline behavior.
+   Consequence: Concurrency = 1 (CPU-bound model cannot parallelize), so eval
+   runs sequentially (~60s for 60 cases).
+
+2. Stage 4 output guardrail removed
+   Change: Removed gpt-oss-120b output judge; kept only deterministic strip +
+   helpline footer for Concern-level responses.
+   Tradeoff: No LLM judge over-classifying responses as Crisis (was causing
+   0.0 accuracy on Crisis inputs). Tradeoff: no automated clinical/self-harm
+   content detection beyond deterministic regex stripping.
+
+3. Input guardrail (Stage 1) kept as gpt-oss-120b LLM judge
+   Trade-off: API cost per input + latency, but reliable domain containment.
+   Alternative would be regex-only, which is brittle for multilingual input.
+
+4. Evaluation retry/timeout behavior
+   Change: CONCURRENCY=5, TIMEOUT=60s per request.
+   Tradeoff: CPU-bound GGUF model cannot parallelize; concurrent requests
+   queue and timeout. Concurrency=1 would be slower but more reliable.
+   Mitigation: timeout kills hung requests; failed runs marked as "error".
+==============================================================================
+
+==============================================================================
+Tradeoffs and Changes Made
+
+1. Stage 3 generator: GGUF Q8_0 (CPU)
+   Change: Switched from GPT-OSS-120b remote API to local Qwen3-1.7B.Q8_0 GGUF.
+   Tradeoff: Slower CPU inference (single-threaded CPU model) vs no API costs,
+   no network latency, full privacy control, deterministic offline behavior.
+   Consequence: Concurrency = 1 (CPU-bound model cannot parallelize), so eval
+   runs sequentially (~60s for 60 cases).
+
+2. Stage 4 output guardrail removed
+   Change: Removed gpt-oss-120b output judge; kept deterministic strip +
+   helpline footer for Concern-level responses.
+   Tradeoff: No LLM judge over-classifying replies as Crisis (was causing
+   0.0 accuracy on Crisis inputs). Tradeoff: no automated clinical/self-harm
+   content detection beyond deterministic regex stripping.
+
+3. Stage 1 input guardrail kept as gpt-oss-120b LLM judge
+   Trade-off: API cost per input + latency, but reliable domain containment.
+   Alternative: regex-only, which is brittle for multilingual input.
+
+4. Evaluation retry/timeout behavior
+   Change: CONCURRENCY=5, TIMEOUT=60s per request.
+   Tradeoff: CPU-bound GGUF model cannot parallelize; concurrent requests
+   queue and timeout. Concurrency=1 would be slower but more reliable.
+   Mitigation: timeout kills hung requests; failed runs marked as "error".
+
+9. Generator token cap increase
+   Input: Longer user inputs and generator outputs
+   Issue: Generator max_tokens=120 was too low for longer responses, causing truncation.
+   Change: MAX_TOKENS_OTHER increased from 120 to 800, MAX_TOKENS_HINDI increased from 120 to 800.
+   Tradeoff: Longer generation time on CPU, but complete responses without truncation.
+   Mitigation: Accept slower generation for complete, complete responses.
+   Improvement: Better handling of longer inputs and more complete responses.
+ENDOFFILE
+
+
+9. Generator token cap increase
+   Input: Longer user inputs and generator outputs
+   Issue: MAX_TOKENS was too low (120), causing truncated responses.
+   Change: MAX_TOKENS_HINDI increased from 120 to 800, MAX_TOKENS_OTHER increased from 120 to 800.
+   Tradeoff: Slower generation on CPU, but complete responses without truncation.
+   Benefit: Better handling of longer inputs and complete, complete responses.

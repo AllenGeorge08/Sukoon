@@ -17,6 +17,7 @@ class Session:
         self.session_id = session_id
         self.history: list[dict] = []  # {"role": "user"/"assistant", "content": str}
         self.crisis_locked: bool = False
+        self.crisis_started_at: float | None = None  # timestamp when crisis started
         self.created_at: float = time.time()
         self.last_activity: float = time.time()
 
