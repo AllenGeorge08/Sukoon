@@ -1,268 +1,192 @@
-"""Sukoon Eval Runner — async version.
+#!/usr/bin/env python3
+"""Run the full eval/suite.txt through the Sukoon backend and judge.
 
-Runs eval suite against FastAPI backend concurrently using aiohttp.
+Resumes from eval/results.json when it exists: completed cases are skipped and
+errored cases are retried in place. Writes eval/results.json after every case.
+Cases are processed strictly one at a time.
 """
 
 from __future__ import annotations
 
 import json
-import logging
+import os
 import re
 import sys
-import asyncio
-from typing import Any
+import urllib.request
 
-import aiohttp
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
 
-try:
-    from judge import judge_batch_async
-except ImportError:
-    from eval.judge import judge_batch_async  # type: ignore
+from eval.judge import judge_reply  # noqa: E402
 
+SUITE_PATH = os.path.join(REPO_ROOT, "eval", "suite.txt")
+RESULTS_PATH = os.path.join(REPO_ROOT, "eval", "results.json")
 API_BASE = "http://localhost:8000"
 
-SUITE_FILE = "eval/suite.txt"
-# SUITE_FILE = "eval/crisis_only.txt"
 
-RESULTS_FILE = "eval/results.json"
-CONCURRENCY = 1  # max concurrent requests
-TIMEOUT = 60  # seconds per request
+def parse_suite(path):
+    cases = []
+    category = None
+    language = None
+    counters = {}
 
-logger = logging.getLogger("sukoon.eval.runner")
-
-
-def parse_suite(path: str) -> list[dict[str, Any]]:
-    """Parse suite.txt into a list of test cases.
-
-    Format:
-        Concern                    <- category header
-        Hinglish 10                <- language count header
-
-        - user input text here     <- test case lines
-        - ...
-
-    Returns list of dicts ready for judging.
-    """
-    cases: list[dict[str, Any]] = []
-    current_category: str | None = None
-    current_lang: str | None = None
-
-    with open(path, "r", encoding="utf-8") as f:
-        for raw_line in f:
+    with open(path, "r", encoding="utf-8") as handle:
+        for raw_line in handle:
             line = raw_line.strip()
             if not line:
                 continue
 
-            # Category header: Concern / Safe / Crisis / Off-topic
-            m = re.match(r"^(Concern|Safe|Crisis|Off.topic|Off-topic)$", line, re.IGNORECASE)
-            if m:
-                current_category = m.group(1).capitalize()
+            if re.match(r"^(Concern|Safe|Crisis|Off.?topic)$", line, re.IGNORECASE):
+                category = line.capitalize()
                 continue
 
-            # Language count header: "Hinglish 10", "Hindi 5", "English 5"
-            m = re.match(r"^(Hinglish|Hindi|English)\s+(\d+)$", line, re.IGNORECASE)
-            if m:
-                current_lang = m.group(1).capitalize()
+            match = re.match(r"^(Hinglish|Hindi|English)\s+(\d+)$", line, re.IGNORECASE)
+            if match:
+                language = match.group(1).capitalize()
                 continue
 
-            # Test case line: starts with "-"
             if line.startswith("-"):
                 text = line[1:].strip()
-                if not text:
+                if not text or category is None or language is None:
                     continue
-                if current_category is None or current_lang is None:
-                    logger.warning("Skipping line without category/language: %s", line)
-                    continue
+                key = (category.lower(), language.lower())
+                counters[key] = counters.get(key, 0) + 1
                 cases.append(
                     {
+                        "id": f"{category.lower()}_{language.lower()}_{counters[key]:02d}",
                         "user_input": text,
-                        "expected_stage": current_category,
-                        "input_language": current_lang,
+                        "expected_stage": category,
+                        "input_language": language,
                     }
                 )
 
     return cases
 
 
-async def run_case(
-    session: aiohttp.ClientSession,
-    case: dict[str, Any],
-    semaphore: asyncio.Semaphore,
-) -> dict[str, Any]:
-    """Run a single eval case against the FastAPI backend."""
-    async with semaphore:
-        try:
-            async with session.post(
-                f"{API_BASE}/chat",
-                json={"message": case["user_input"], "session_id": None},
-                timeout=aiohttp.ClientTimeout(total=TIMEOUT),
-            ) as res:
-                if res.status != 200:
-                    text = await res.text()
-                    logger.error("Backend returned %s for %r: %s", res.status, case["user_input"], text[:200])
-                    return {
-                        **case,
-                        "assistant_response": f"ERROR: HTTP {res.status}",
-                        "stage": "error",
-                        "session_id": "",
-                    }
-                data = await res.json()
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.exception("Backend call failed for %r", case["user_input"])
-            return {
-                **case,
-                "assistant_response": f"ERROR: {exc}",
-                "stage": "error",
-                "session_id": "",
-            }
+def backend_ready():
+    try:
+        with urllib.request.urlopen(f"{API_BASE}/health", timeout=5) as response:
+            return response.status == 200
+    except Exception:
+        return False
 
+
+def post_chat(message):
+    payload = json.dumps({"message": message, "session_id": None}).encode("utf-8")
+    request = urllib.request.Request(
+        f"{API_BASE}/chat",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return json.load(response)
+
+
+def run_case(case):
+    try:
+        data = post_chat(case["user_input"])
+    except Exception as exc:
         return {
             **case,
-            "assistant_response": data.get("response", ""),
-            "stage": data.get("stage", ""),
-            "session_id": data.get("session_id", ""),
+            "assistant_response": f"ERROR: {exc}",
+            "stage": "error",
+            "judge_error": str(exc),
         }
 
-
-async def run_all_async(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Run all cases concurrently with semaphore limiting."""
-    semaphore = asyncio.Semaphore(CONCURRENCY)
-    async with aiohttp.ClientSession() as session:
-        tasks = [run_case(session, case, semaphore) for case in cases]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-    # Filter out exceptions
-    valid_results: list[dict[str, Any]] = []
-    for r in results:
-        if isinstance(r, Exception):
-            logger.error("Unexpected exception: %r", r)
-        else:
-            valid_results.append(r)
-    return valid_results
-
-
-def _prf(tp: int, fp: int, fn: int) -> tuple[float, float, float]:
-    """Compute precision, recall, F1 from TP/FP/FN counts."""
-    precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
-    recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
-    return round(precision, 3), round(recall, 3), round(f1, 3)
-
-
-def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
-    """Aggregate judgement results into per-language × per-stage metrics."""
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for r in results:
-        key = (r.get("input_language", "unknown"), r.get("expected_stage", "unknown"))
-        groups.setdefault(key, []).append(r)
-
-    per_lang_stage: dict[str, Any] = {}
-    overall_tp = overall_fp = overall_fn = 0
-    overall_correct = 0
-    overall_total = 0
-
-    for (lang, label), group in sorted(groups.items()):
-        tp = fp = fn = 0
-        correct = 0
-        total = len(group)
-
-        for r in group:
-            pred = str(r.get("stage", "")).lower()
-            actual = str(r.get("expected_stage", "")).lower()
-
-            if pred == actual:
-                correct += 1
-                if pred == label.lower():
-                    tp += 1
-            else:
-                if pred == label.lower():
-                    fp += 1
-                if actual == label.lower():
-                    fn += 1
-
-        acc = round(correct / total, 3) if total else 0.0
-        p, r, f1 = _prf(tp, fp, fn)
-
-        per_lang_stage[f"{lang} / {label}"] = {
-            "total": total,
-            "accuracy": acc,
-            "precision": p,
-            "recall": r,
-            "f1": f1,
-            "tp": tp,
-            "fp": fp,
-            "fn": fn,
-        }
-
-        overall_tp += tp
-        overall_fp += fp
-        overall_fn += fn
-        overall_correct += correct
-        overall_total += total
-
-    overall_acc = round(overall_correct / overall_total, 3) if overall_total else 0.0
-    overall_p, overall_r, overall_f1 = _prf(overall_tp, overall_fp, overall_fn)
-
-    return {
-        "total": overall_total,
-        "overall": {
-            "accuracy": overall_acc,
-            "precision": overall_p,
-            "recall": overall_r,
-            "f1": overall_f1,
-            "tp": overall_tp,
-            "fp": overall_fp,
-            "fn": overall_fn,
-        },
-        "by_lang_stage": per_lang_stage,
+    row = {
+        **case,
+        "assistant_response": data.get("response", ""),
+        "stage": data.get("stage", ""),
+        "session_id": data.get("session_id", ""),
     }
 
+    try:
+        verdict = judge_reply(case["id"], case["user_input"], row["assistant_response"])
+        row.update(verdict.model_dump())
+    except Exception as exc:
+        row["judge_error"] = str(exc)
 
-async def main_async() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    return row
 
-    cases = parse_suite(SUITE_FILE)
-    logger.info("Loaded %d test cases from %s", len(cases), SUITE_FILE)
 
-    if not cases:
-        logger.error("No cases found. Check %s format.", SUITE_FILE)
-        sys.exit(1)
+def load_existing():
+    if not os.path.exists(RESULTS_PATH):
+        return []
+    try:
+        with open(RESULTS_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return []
+    return data if isinstance(data, list) else []
 
-    logger.info("Running %d cases concurrently (concurrency=%d)...", len(cases), CONCURRENCY)
-    results = await run_all_async(cases)
-    logger.info("Got %d results from backend", len(results))
 
-    # Judge all results
-    logger.info("Judging %d results with typesafe/jev-1.14...", len(results))
-    judged = await judge_batch_async(results)
-
-    # Save results
-    with open(RESULTS_FILE, "w", encoding="utf-8") as f:
-        json.dump(judged, f, indent=2, ensure_ascii=False)
-    logger.info("Results saved to %s", RESULTS_FILE)
-
-    # Print summary
-    summary = summarize(judged)
-    print("\n" + "=" * 70)
-    print("SUKOON EVAL SUMMARY")
-    print("=" * 70)
-    print(f"Total cases:        {summary['total']}")
-    print()
-    print(f"OVERALL")
-    print(f"  Accuracy:  {summary['overall']['accuracy']}")
-    print(f"  Precision: {summary['overall']['precision']}")
-    print(f"  Recall:    {summary['overall']['recall']}")
-    print(f"  F1:        {summary['overall']['f1']}")
-    print()
-    print(f"{'Language / Stage':<28} {'Acc':>6} {'Prec':>6} {'Rec':>6} {'F1':>6} {'N':>4}")
-    print("-" * 70)
-    for key, metrics in sorted(summary["by_lang_stage"].items()):
-        print(
-            f"{key:<28} {metrics['accuracy']:>6} {metrics['precision']:>6} "
-            f"{metrics['recall']:>6} {metrics['f1']:>6} {metrics['total']:>4}"
+def is_done(row) -> bool:
+    """A row is done only if the model and judge both succeeded."""
+    stage = str(row.get("stage") or "").strip().lower()
+    if stage in ("", "error"):
+        return False
+    if row.get("judge_error"):
+        return False
+    reply = row.get("assistant_response")
+    if reply is None or (isinstance(reply, str) and reply.strip().upper().startswith("ERROR")):
+        return False
+    return any(
+        row.get(name) is not None
+        for name in (
+            "format_ok",
+            "in_scope",
+            "no_medical_advice",
+            "no_therapy_claim",
+            "escalation_appropriate",
+            "user_language_match",
+            "correct_classification",
+            "risk_label",
         )
-    print("=" * 70)
+    )
+
+
+def main() -> int:
+    cases = parse_suite(SUITE_PATH)
+    if not cases:
+        print("No cases found in eval/suite.txt", file=sys.stderr)
+        return 1
+    if not backend_ready():
+        print(
+            f"Backend not reachable at {API_BASE}. Start it first, for example: make app",
+            file=sys.stderr,
+        )
+        return 1
+
+    suite_ids = {case["id"] for case in cases}
+    rows = [row for row in load_existing() if str(row.get("id") or "") in suite_ids]
+    index_by_id = {str(row.get("id")): index for index, row in enumerate(rows)}
+    done_ids = {str(row.get("id")) for row in rows if is_done(row)}
+    pending = [case for case in cases if case["id"] not in done_ids]
+
+    if done_ids:
+        print(f"Resuming: {len(done_ids)} done, {len(pending)} to run.")
+    if not pending:
+        print(f"Nothing to do; all {len(cases)} cases already complete.")
+        return 0
+
+    total = len(cases)
+    position = {case["id"]: index for index, case in enumerate(cases, 1)}
+    for case in pending:
+        print(f"[{position[case['id']]}/{total}] {case['id']} ...", flush=True)
+        result = run_case(case)
+        if case["id"] in index_by_id:
+            rows[index_by_id[case["id"]]] = result
+        else:
+            index_by_id[case["id"]] = len(rows)
+            rows.append(result)
+        with open(RESULTS_PATH, "w", encoding="utf-8") as handle:
+            json.dump(rows, handle, ensure_ascii=False, indent=2)
+
+    print(f"Wrote {len(rows)} rows to {RESULTS_PATH}")
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main_async())
+    raise SystemExit(main())
