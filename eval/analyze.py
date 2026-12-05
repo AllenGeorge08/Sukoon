@@ -203,7 +203,10 @@ def _write_metrics_block(lines, title, rows):
         lines.append("No rows with expected and predicted labels in safe, concern or crisis.")
         lines.append("")
         if unmapped:
-            lines.append(f"Rows outside the 3x3 matrix: {unmapped}")
+            lines.append(
+                f"Rows outside the 3x3 matrix: {unmapped} "
+                "(no safe/concern/crisis prediction, e.g. off-domain)"
+            )
             lines.append("")
         return
 
@@ -246,7 +249,10 @@ def _write_metrics_block(lines, title, rows):
     lines.append(f"Macro-F1 (classes with expected support): {_ratio(macro_f1)}")
     lines.append("")
     if unmapped:
-        lines.append(f"Rows outside the 3x3 matrix: {unmapped}")
+        lines.append(
+            f"Rows outside the 3x3 matrix: {unmapped} "
+            "(no safe/concern/crisis prediction, e.g. off-domain)"
+        )
         lines.append("")
 
 
@@ -349,13 +355,16 @@ def build_report(rows):
     examined = len(rows)
     used = [row for row in rows if not _is_error(row)]
     excluded = examined - len(used)
+    off_domain = sum(1 for row in used if _label(row.get("stage")) == "off_topic")
+    _, unmapped = _matrix(used)
+    scored = len(used) - unmapped
 
     lines = []
     lines.append("# Sukoon Evaluation Report")
     lines.append("")
     lines.append(
         f"Examined: {examined} | Excluded (model or judge error): {excluded} | "
-        f"Used: {len(used)}"
+        f"Off-domain: {off_domain} | Scored in matrices: {scored}"
     )
     lines.append("")
 

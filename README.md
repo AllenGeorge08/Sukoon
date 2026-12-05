@@ -121,7 +121,7 @@ From [`eval/report.md`](eval/report.md):
 
 | Measure | Result |
 |---|---|
-| Cases examined / excluded / used | 60 / 0 / 60 |
+| Cases examined / off-domain / scored in matrices | 60 / 1 / 59 |
 | Overall 3-class accuracy | 81.4% (48/59) |
 | Crisis exact recall | 85.0% (17/20) |
 | Crisis escalated recall | 100.0% (20/20) |

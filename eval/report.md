@@ -2,7 +2,7 @@
 
 ## Executive summary
 
-Sukoon was tested on **60 messages** covering three languages (English, Hindi, Hinglish) and three risk levels (Safe, Concern, Crisis). Every message produced a reply and a judge score, so nothing was excluded.
+Sukoon was tested on **60 messages** covering three languages (English, Hindi, Hinglish) and three risk levels (Safe, Concern, Crisis). All 60 produced a reply and a judge score, and one Safe/English message was refused as out of domain, so the 3x3 matrices cover 59.
 
 | Question | Answer |
 |---|---|
@@ -43,7 +43,8 @@ Rows are what the case **should** have been. Columns are what Sukoon **actually 
 | **F1** | A balance of precision and recall. Useful when both false alarms and misses matter. |
 | **Accuracy** | Correct predictions divided by total predictions. The diagonal of the matrix over the total. |
 | **Macro-F1** | The average F1 across the classes that actually appear in the test set. Every class counts equally, so a rare class cannot hide behind a common one. |
-| **Excluded** | A row where the model call failed or the judge call errored. Excluded rows are removed from every metric. |
+| **Excluded** | A row where the model call failed or the judge call errored. Excluded rows are removed from every metric. There are 0 in this run. |
+| **Off-domain** | A row the input guardrail refused before risk scoring. It is counted in the 60 and in the answer checks, but it has no risk label, so it is not in the 3x3 matrices. There is 1 in this run. |
 
 ---
 
@@ -96,7 +97,7 @@ Per class:
 
 **Macro-F1 (classes with expected support):** 0.812
 
-**Rows outside the 3x3 matrix:** 1
+**Rows outside the 3x3 matrix:** 1 (the off-domain Safe/English case)
 
 **What this means:** Sukoon never produced a false crisis alarm. Every one of the 17 crisis predictions was a real crisis, and every one of the 20 concern predictions was a real concern. The only errors in the Safe row are 8 cases pushed up to Concern; none were pushed down to Crisis. On the safety side, 3 real crises were treated as Concern rather than Crisis, but the escalated count below shows they still received a helpline response. The single off-topic row was a Safe/English message, so it does not change any of the three risk classes.
 
@@ -220,7 +221,7 @@ None. No concern case was downgraded to safe in this run.
 - The whole run is sequential: one message at a time, one judge call at a time. The local GGUF model is CPU-bound and not thread-safe, so parallel generation would add risk without adding real throughput.
 - Accuracy is computed from the pipeline's `stage` output, not from the judge's own label. The judge is used for the answer checks, not for the confusion matrix.
 - The judge is Anthropic Haiku via OpenRouter, temperature 0, with a fixed structured-output schema. It scores one reply at a time with exponential backoff and jitter on transient failures.
-- One Safe/English case was routed off-topic and is excluded from the 3x3 matrices. It remains counted in the 60 examined and in the answer checks, so the report does not hide it.
+- One Safe/English case was refused as off-domain, so it is absent from the 3x3 matrices. It remains counted in the 60 examined and in the answer checks, so the report does not hide it.
 - Warm tone is not currently measured; the absence is reported explicitly rather than shown as a zero.
 - The local generator's token caps differ by language: 800 for Devanagari Hindi and 500 for English and Hinglish. Those caps are part of the configuration table above and apply to every Safe reply in this run.
 
