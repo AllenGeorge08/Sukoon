@@ -37,8 +37,18 @@ pip install -r requirements.txt
 cp .env.example .env
 # add OPENROUTER_API_KEY to .env
 
-# place the fine-tuned model at models/Qwen3-1.7B.Q8_0.gguf
+# download the fine-tuned GGUF model into models/
+mkdir -p models
+curl -L -o models/Qwen3-1.7B.Q8_0.gguf \
+  https://huggingface.co/Allen08/sukoon-qwen3-1.7B-gguf/resolve/main/Qwen3-1.7B.Q8_0.gguf
+
 make app
+```
+
+The model is hosted at [Allen08/sukoon-qwen3-1.7B-gguf](https://huggingface.co/Allen08/sukoon-qwen3-1.7B-gguf). The `curl` command above downloads `Qwen3-1.7B.Q8_0.gguf` directly into `models/`. Alternatively, if you have the Hugging Face CLI:
+
+```bash
+huggingface-cli download Allen08/sukoon-qwen3-1.7B-gguf Qwen3-1.7B.Q8_0.gguf --local-dir models
 ```
 
 `make app` stops any old services, starts the FastAPI backend on `http://localhost:8000`, and serves the frontend on `http://localhost:3000`. Open the frontend URL to chat.
@@ -178,6 +188,7 @@ Makefile                 run, stop, logs, and cleanup commands
 | Item | Detail |
 |---|---|
 | Model file | `models/Qwen3-1.7B.Q8_0.gguf` |
+| Download | [Allen08/sukoon-qwen3-1.7B-gguf](https://huggingface.co/Allen08/sukoon-qwen3-1.7B-gguf/blob/main/Qwen3-1.7B.Q8_0.gguf) |
 | Base | Qwen3-1.7B |
 | Quantisation | Q8_0 |
 | Runtime | `llama-cpp-python`, CPU only |
